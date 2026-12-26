@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -19,6 +19,7 @@ import {
   formatRupees,
 } from '../lib/cost'
 import { useDataStore } from '../lib/dataStoreContext'
+import { buildGoogleMapsDirectionsUrl } from '../lib/directions'
 import { stripExifAndResize } from '../lib/imageClean'
 import { parseSearchParams, serializeSearchParams } from '../lib/searchParams'
 import type { MenuItem } from '../types/domain'
@@ -28,6 +29,10 @@ export function PlacePage() {
   const [urlParams] = useSearchParams()
   const search = useMemo(() => parseSearchParams(urlParams.toString()), [urlParams])
   const searchQueryString = useMemo(() => serializeSearchParams(search), [search])
+
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [id])
 
   const {
     places,
@@ -64,7 +69,12 @@ export function PlacePage() {
 
   const estimate = estimatePlaceOuting(place, search, travelRates)
   const suggestedMeals = buildSuggestedMeals(place, search, travelRates)
-  const gmapsMode = search.travelMode === 'walk' ? 'walking' : 'driving'
+  const directionsUrl = buildGoogleMapsDirectionsUrl(
+    search.origin,
+    place.lat,
+    place.lng,
+    search.travelMode,
+  )
   const sortedSections = [...place.sections].sort((a, b) => a.sortOrder - b.sortOrder)
 
   const handleConfirmPrice = async (item: MenuItem) => {
@@ -210,7 +220,7 @@ export function PlacePage() {
 
         <a
           className="link-btn"
-          href={`https://www.google.com/maps/dir/?api=1&destination=${place.lat},${place.lng}&travelmode=${gmapsMode}`}
+          href={directionsUrl}
           target="_blank"
           rel="noopener noreferrer"
         >

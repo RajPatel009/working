@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Map as MapLibreMap, Marker, NavigationControl } from 'maplibre-gl'
-import 'maplibre-gl/dist/maplibre-gl.css'
-import { Navigation, Utensils } from 'lucide-react'
+import {
+  LngLatBounds,
+  Map as MapLibreMap,
+  Marker,
+  NavigationControl,
+} from 'maplibre-gl'
+import { LocateFixed, Navigation, Utensils, X } from 'lucide-react'
 import { en } from '../i18n/en'
 import { formatRupeeRange, formatRupees } from '../lib/cost'
-import { getMapOptions, hasOlaMapsKey, isWebGLAvailable } from '../lib/mapProvider'
+import { buildGoogleMapsDirectionsUrl } from '../lib/directions'
+import {
+  MAP_CONFIG,
+  getMapOptions,
+  hasOlaMapsKey,
+  isWebGLAvailable,
+} from '../lib/mapProvider'
 import type { BudgetStatus, Coordinates, PlaceEstimate, TravelMode } from '../types/domain'
 import { StatusBadge } from './StatusBadge'
 
@@ -14,6 +24,7 @@ interface ResultsMapViewProps {
   origin: Coordinates
   travelMode: TravelMode
   searchQueryString: string
+  onMapLoadFailed: (reason: string) => void
 }
 
 const STATUS_PREFIX: Record<BudgetStatus, string> = {
@@ -22,79 +33,69 @@ const STATUS_PREFIX: Record<BudgetStatus, string> = {
   over: '✕',
 }
 
-const CLUSTER_RADIUS_PX = 52
-const MAX_CLUSTER_ZOOM = 14.5
+const CLUSTER_RADIUS_PX = 54
+const MAX_CLUSTER_ZOOM = 16.5
 
-function buildDirectionsUrl(lat: number, lng: number, mode: TravelMode): string {
-  const gmapsMode = mode === 'walk' ? 'walking' : 'driving'
-  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=${gmapsMode}`
-}
-
-interface PinCluster {
+interface PinGroup {
   key: string
   lng: number
   lat: number
-  items: PlaceEstimate[]
+  items: PlaceEstimate[] // sorted cheapest totalLow first
 }
 
-function clusterEstimatesOnScreen(
-  map: MapLibreMap,
-  estimates: PlaceEstimate[],
-): PinCluster[] {
-  const zoom = map.getZoom()
-  if (zoom >= MAX_CLUSTER_ZOOM) {
-    return estimates.map((est) => ({
-      key: `p-${est.place.id}`,
-      lng: est.place.lng,
-      lat: est.place.lat,
-      items: [est],
-    }))
-  }
-
-  const projected = estimates.map((est) => ({
+function groupOverlappingPins(map: MapLibreMap, estimates: PlaceEstimate[]): PinGroup[] {
+  const sorted = [...estimates].sort(
+    (a, b) => a.breakdown.totalLow - b.breakdown.totalLow,
+  )
+  const projected = sorted.map((est) => ({
     est,
     pt: map.project([est.place.lng, est.place.lat]),
   }))
 
   const visited = new Set<number>()
-  const clusters: PinCluster[] = []
+  const groups: PinGroup[] = []
+  const zoom = map.getZoom()
 
   for (let i = 0; i < projected.length; i += 1) {
     if (visited.has(i)) continue
     visited.add(i)
     const anchor = projected[i]
-    const group: PlaceEstimate[] = [anchor.est]
+    const members: PlaceEstimate[] = [anchor.est]
+
+    // At very high zoom, still merge pins sitting on top of each other (< 18px)
+    const radius = zoom >= MAX_CLUSTER_ZOOM ? 18 : CLUSTER_RADIUS_PX
 
     for (let j = i + 1; j < projected.length; j += 1) {
       if (visited.has(j)) continue
       const dx = projected[j].pt.x - anchor.pt.x
       const dy = projected[j].pt.y - anchor.pt.y
-      if (Math.hypot(dx, dy) <= CLUSTER_RADIUS_PX) {
+      if (Math.hypot(dx, dy) <= radius) {
         visited.add(j)
-        group.push(projected[j].est)
+        members.push(projected[j].est)
       }
     }
 
-    if (group.length === 1) {
-      clusters.push({
-        key: `p-${group[0].place.id}`,
-        lng: group[0].place.lng,
-        lat: group[0].place.lat,
-        items: group,
-      })
-    } else {
-      const avgLat = group.reduce((sum, item) => sum + item.place.lat, 0) / group.length
-      const avgLng = group.reduce((sum, item) => sum + item.place.lng, 0) / group.length
-      clusters.push({
-        key: `c-${group.map((g) => g.place.id).join('_')}`,
-        lng: avgLng,
-        lat: avgLat,
-        items: group,
-      })
-    }
+    // Keep cheapest first so overlapping groups always highlight the lowest price
+    members.sort((a, b) => a.breakdown.totalLow - b.breakdown.totalLow)
+    const cheapest = members[0]
+
+    groups.push({
+      key: members.map((m) => m.place.id).join('_'),
+      lng: cheapest.place.lng,
+      lat: cheapest.place.lat,
+      items: members,
+    })
   }
 
-  return clusters
+  return groups
+}
+
+function computeBounds(origin: Coordinates, estimates: PlaceEstimate[]): LngLatBounds {
+  const bounds = new LngLatBounds([origin.lng, origin.lat], [origin.lng, origin.lat])
+  for (const est of estimates) {
+    bounds.extend([est.place.lng, est.place.lat])
+  }
+  return bounds
 }
 
 export function ResultsMapView({
@@ -102,13 +103,20 @@ export function ResultsMapView({
   origin,
   travelMode,
   searchQueryString,
+  onMapLoadFailed,
 }: ResultsMapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const markersRef = useRef<Marker[]>([])
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [webglError] = useState(() => !isWebGLAvailable())
-  const [tileWarning, setTileWarning] = useState(false)
+  const loadedRef = useRef(false)
+  const onFailRef = useRef(onMapLoadFailed)
+  useEffect(() => {
+    onFailRef.current = onMapLoadFailed
+  }, [onMapLoadFailed])
+
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([])
+  const [selectedIndex, setSelectedIndex] = useState(0)
+  const [locateMessage, setLocateMessage] = useState('')
 
   const latestEstimates = useMemo(() => estimates, [estimates])
   const estimatesRef = useRef(latestEstimates)
@@ -122,73 +130,127 @@ export function ResultsMapView({
     }
     markersRef.current = []
 
-    const clusters = clusterEstimatesOnScreen(map, items)
-    for (const cluster of clusters) {
+    const groups = groupOverlappingPins(map, items)
+    groups.forEach((group, groupOrder) => {
+      const cheapest = group.items[0]
       const btn = document.createElement('button')
       btn.type = 'button'
+      // Ensure cheaper pins always render above more expensive pins
+      btn.style.zIndex = String(1000 - groupOrder)
 
-      if (cluster.items.length > 1) {
-        btn.className = 'map-cluster-pill'
-        btn.textContent = `${cluster.items.length} places`
-        btn.setAttribute('aria-label', `${btn.textContent}, tap to zoom in`)
+      const lowPrice = formatRupees(cheapest.breakdown.totalLow)
+      const isGrouped = group.items.length > 1
+
+      if (isGrouped) {
+        btn.className = `map-pin-pill map-pin-${cheapest.status}`
+        btn.textContent = `${STATUS_PREFIX[cheapest.status]} ${lowPrice} (+${group.items.length - 1})`
+        btn.setAttribute(
+          'aria-label',
+          `${group.items.length} places here, lowest ${lowPrice} at ${cheapest.place.name}. Tap to zoom or view.`,
+        )
         btn.addEventListener('click', (ev) => {
           ev.stopPropagation()
-          map.easeTo({
-            center: [cluster.lng, cluster.lat],
-            zoom: Math.min(16, map.getZoom() + 2),
-          })
+          if (map.getZoom() < MAX_CLUSTER_ZOOM) {
+            const groupBounds = new LngLatBounds(
+              [group.items[0].place.lng, group.items[0].place.lat],
+              [group.items[0].place.lng, group.items[0].place.lat],
+            )
+            for (const item of group.items) {
+              groupBounds.extend([item.place.lng, item.place.lat])
+            }
+            if (
+              groupBounds.getNorthEast().lng !== groupBounds.getSouthWest().lng ||
+              groupBounds.getNorthEast().lat !== groupBounds.getSouthWest().lat
+            ) {
+              map.fitBounds(groupBounds, { padding: 72, maxZoom: 16.8, duration: 300 })
+              return
+            }
+            map.easeTo({
+              center: [group.lng, group.lat],
+              zoom: Math.min(17, map.getZoom() + 2),
+            })
+            return
+          }
+          setSelectedGroupIds(group.items.map((m) => m.place.id))
+          setSelectedIndex(0)
         })
       } else {
-        const est = cluster.items[0]
-        const totalLabel = `${STATUS_PREFIX[est.status]} ${formatRupees(est.breakdown.totalLow)}${
-          est.breakdown.totalHigh > est.breakdown.totalLow
-            ? `–${formatRupees(est.breakdown.totalHigh)}`
-            : ''
-        }`
-        btn.className = `map-pin-pill map-pin-${est.status}`
-        btn.textContent = totalLabel
-        btn.setAttribute('aria-label', `${est.place.name}: ${totalLabel}`)
+        const rangeLabel =
+          cheapest.breakdown.totalHigh > cheapest.breakdown.totalLow
+            ? `${lowPrice}–${formatRupees(cheapest.breakdown.totalHigh)}`
+            : lowPrice
+        btn.className = `map-pin-pill map-pin-${cheapest.status}`
+        btn.textContent = `${STATUS_PREFIX[cheapest.status]} ${rangeLabel}`
+        btn.setAttribute('aria-label', `${cheapest.place.name}: ${btn.textContent}`)
         btn.addEventListener('click', (ev) => {
           ev.stopPropagation()
-          setSelectedId(est.place.id)
+          setSelectedGroupIds([cheapest.place.id])
+          setSelectedIndex(0)
         })
       }
 
       const marker = new Marker({ element: btn })
-        .setLngLat([cluster.lng, cluster.lat])
+        .setLngLat([group.lng, group.lat])
         .addTo(map)
       markersRef.current.push(marker)
-    }
+    })
   }
 
   useEffect(() => {
-    if (webglError) return
+    if (!isWebGLAvailable()) {
+      onFailRef.current(en.results.mapLoadError)
+      return
+    }
     const container = containerRef.current
     if (!container) return
 
-    const map = new MapLibreMap(getMapOptions(container, [origin.lng, origin.lat], 13))
+    const initialCenter: [number, number] =
+      Number.isFinite(origin.lng) && Number.isFinite(origin.lat)
+        ? [origin.lng, origin.lat]
+        : MAP_CONFIG.defaultCenter
+
+    const map = new MapLibreMap(getMapOptions(container, initialCenter, MAP_CONFIG.defaultZoom))
     mapRef.current = map
     map.addControl(new NavigationControl({ showCompass: false }), 'top-right')
 
     const originEl = document.createElement('div')
     originEl.className = 'map-origin-dot'
     originEl.title = origin.label
+    originEl.setAttribute('aria-label', `Start: ${origin.label}`)
     const originMarker = new Marker({ element: originEl })
       .setLngLat([origin.lng, origin.lat])
       .addTo(map)
 
+    const fitAll = () => {
+      const items = estimatesRef.current
+      if (items.length > 0) {
+        map.fitBounds(computeBounds(origin, items), {
+          padding: 56,
+          maxZoom: 15,
+          duration: 0,
+        })
+      }
+    }
+
     const sync = () => renderMarkers(map, estimatesRef.current)
 
-    // Render markers immediately so pins appear even before tiles finish downloading
+    fitAll()
     sync()
-    map.on('load', sync)
+
+    map.on('load', () => {
+      loadedRef.current = true
+      fitAll()
+      sync()
+    })
     map.on('zoomend', sync)
     map.on('moveend', sync)
 
     map.on('error', (event) => {
       const errName = (event as { error?: { name?: string } })?.error?.name
       if (errName === 'AbortError') return
-      setTileWarning(true)
+      if (!loadedRef.current) {
+        onFailRef.current(en.results.mapLoadError)
+      }
     })
 
     return () => {
@@ -199,35 +261,64 @@ export function ResultsMapView({
       originMarker.remove()
       map.remove()
       mapRef.current = null
+      loadedRef.current = false
     }
-  }, [origin.lat, origin.lng, origin.label, webglError])
+  }, [origin])
 
-  // Re-cluster immediately when filters change
   useEffect(() => {
-    if (!mapRef.current) return
-    renderMarkers(mapRef.current, latestEstimates)
-  }, [latestEstimates])
+    const map = mapRef.current
+    if (!map) return
+    if (latestEstimates.length > 0) {
+      map.fitBounds(computeBounds(origin, latestEstimates), {
+        padding: 56,
+        maxZoom: 15,
+        duration: 0,
+      })
+    }
+    renderMarkers(map, latestEstimates)
+  }, [latestEstimates, origin])
 
-  const selected = estimates.find((est) => est.place.id === selectedId) ?? null
-
-  if (webglError) {
-    return (
-      <div className="state-box">
-        <p className="error-text">{en.results.mapLoadError}</p>
-      </div>
+  const handleMyLocation = () => {
+    if (!('geolocation' in navigator)) {
+      setLocateMessage('GPS unavailable — centered on start point.')
+      mapRef.current?.easeTo({ center: [origin.lng, origin.lat], zoom: 14 })
+      return
+    }
+    setLocateMessage('Finding your location...')
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocateMessage('')
+        mapRef.current?.easeTo({
+          center: [pos.coords.longitude, pos.coords.latitude],
+          zoom: 14.5,
+        })
+      },
+      () => {
+        setLocateMessage('Location blocked — centered on your start point.')
+        mapRef.current?.easeTo({ center: [origin.lng, origin.lat], zoom: 14 })
+      },
+      { enableHighAccuracy: false, timeout: 6000 },
     )
   }
+
+  const activeId = selectedGroupIds[selectedIndex] ?? null
+  const selected = estimates.find((est) => est.place.id === activeId) ?? null
 
   return (
     <div className="stack-sm">
       <p className="helper-note">{en.results.mapLegendNote}</p>
-      {tileWarning && (
-        <p className="helper-note" style={{ color: '#854D0E', fontWeight: 700 }}>
-          Some map tiles were slow to load — pins and prices still work below.
-        </p>
-      )}
       <div className="map-shell">
         <div ref={containerRef} className="map-canvas" />
+
+        <button
+          type="button"
+          className="map-locate-btn"
+          onClick={handleMyLocation}
+          aria-label={en.results.myLocation}
+          title={en.results.myLocation}
+        >
+          <LocateFixed size={18} aria-hidden="true" />
+        </button>
 
         {selected && (
           <div className="map-popup-card">
@@ -242,8 +333,36 @@ export function ResultsMapView({
                   <span>{selected.place.area}</span>
                 </div>
               </div>
-              <StatusBadge status={selected.status} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <StatusBadge status={selected.status} />
+                <button
+                  type="button"
+                  className="map-popup-close"
+                  aria-label="Close place preview"
+                  onClick={() => setSelectedGroupIds([])}
+                >
+                  <X size={16} />
+                </button>
+              </div>
             </div>
+
+            {selectedGroupIds.length > 1 && (
+              <div className="summary-bar" style={{ marginBottom: 8 }}>
+                <span className="helper-note">
+                  Place {selectedIndex + 1} of {selectedGroupIds.length} here
+                </span>
+                <button
+                  type="button"
+                  className="chip-btn"
+                  style={{ minHeight: 34, fontSize: '0.8rem', padding: '4px 10px' }}
+                  onClick={() =>
+                    setSelectedIndex((idx) => (idx + 1) % selectedGroupIds.length)
+                  }
+                >
+                  Next here
+                </button>
+              </div>
+            )}
 
             <div className="cost-hero" style={{ marginBottom: 8, padding: '8px 10px' }}>
               <span className="cost-hero-label">{en.results.totalCostLabel}</span>
@@ -262,7 +381,12 @@ export function ResultsMapView({
               </Link>
               <a
                 className="link-btn-secondary"
-                href={buildDirectionsUrl(selected.place.lat, selected.place.lng, travelMode)}
+                href={buildGoogleMapsDirectionsUrl(
+                  origin,
+                  selected.place.lat,
+                  selected.place.lng,
+                  travelMode,
+                )}
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -274,6 +398,7 @@ export function ResultsMapView({
         )}
       </div>
 
+      {locateMessage && <p className="helper-note">{locateMessage}</p>}
       {!hasOlaMapsKey() && <p className="helper-note">{en.results.mapFallbackNote}</p>}
     </div>
   )

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#0D5C55"/>
+  <rect x="28" y="28" width="456" height="456" rx="76" fill="none" stroke="#F4A261" stroke-width="14"/>
+  <text x="256" y="245" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="148" font-weight="800" fill="#FFFDF7">jsr</text>
+  <text x="256" y="345" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="68" font-weight="700" fill="#F4A261">₹ PONDA</text>
+</svg>

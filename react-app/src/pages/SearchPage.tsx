@@ -294,10 +294,9 @@ export function SearchPage() {
         >
           <OriginMapPickerModal
             initialOrigin={origin}
-            onConfirm={(coords) => {
+            onSelectOrigin={(coords) => {
               setOrigin(coords)
               setGpsDenied(false)
-              setShowMapPicker(false)
             }}
             onClose={() => setShowMapPicker(false)}
           />

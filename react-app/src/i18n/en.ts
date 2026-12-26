@@ -47,8 +47,9 @@ export const en = {
 
   mapPicker: {
     title: 'Pick your starting point',
-    hint: 'Tap anywhere in Ponda on the map to set where you are starting from.',
-    confirm: 'Use this spot',
+    hint: 'Tap anywhere on the map or drag the pin to set your starting point.',
+    myLocation: 'My location',
+    confirm: 'Done',
     cancel: 'Cancel',
     loadingMap: 'Loading Ponda map...',
   },
@@ -92,9 +93,10 @@ export const en = {
     nearestCheaperHeading: 'Closest cheaper option',
     shortByLabel: (amount: number) => `Needs about ₹${amount} more`,
     walkTip: 'Tip: Going by walk or 2-wheeler instead of taxi saves travel money.',
-    mapLegendNote: 'Tap a cluster to zoom in, or tap any pin to preview cost.',
-    mapFallbackNote: 'Using OpenStreetMap preview tiles (add VITE_OLA_MAPS_API_KEY for Ola Maps).',
-    mapLoadError: 'Map tiles could not load on this connection. Switch to List view anytime.',
+    mapLegendNote: 'Overlapping pins show the lowest price. Tap any pin for details or to zoom in.',
+    mapFallbackNote: 'Map data: OpenFreeMap © OpenMapTiles • Data from OpenStreetMap',
+    mapLoadError: 'Map could not load right now — showing list view instead.',
+    myLocation: 'My location',
   },
 
   placeTypes: {
@@ -157,11 +159,11 @@ export const en = {
     roleLabel: 'Role',
     signOutBtn: 'Sign out',
     openAdminBtn: 'Open Admin panel',
-    demoModeTitle: 'Local preview mode (Supabase not configured yet)',
+    demoModeTitle: 'Sample Demo Mode (Supabase login not configured yet)',
     demoModeBody:
-      'You can test contributor and admin workflows locally right now. Once you add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, real Supabase Auth & RLS take over.',
+      'Demo buttons work only with fictional SAMPLE data. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY so Admin requires a real Supabase login before adding real places.',
     demoUserBtn: 'Continue as Demo Contributor',
-    demoAdminBtn: 'Continue as Demo Admin',
+    demoAdminBtn: 'Continue as Demo Admin (SAMPLE only)',
   },
 
   admin: {

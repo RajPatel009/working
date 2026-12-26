@@ -1,68 +1,134 @@
 import { useEffect, useRef, useState } from 'react'
 import { Map as MapLibreMap, Marker, NavigationControl, type MapMouseEvent } from 'maplibre-gl'
-import 'maplibre-gl/dist/maplibre-gl.css'
-import { MapPin, X } from 'lucide-react'
+import { LocateFixed, MapPin, X } from 'lucide-react'
 import { en } from '../i18n/en'
-import { getMapOptions, hasOlaMapsKey, isWebGLAvailable } from '../lib/mapProvider'
+import {
+  MAP_CONFIG,
+  getMapOptions,
+  hasOlaMapsKey,
+  isWebGLAvailable,
+} from '../lib/mapProvider'
 import type { Coordinates } from '../types/domain'
 
 interface OriginMapPickerModalProps {
   initialOrigin: Coordinates
-  onConfirm: (coords: Coordinates) => void
+  onSelectOrigin: (coords: Coordinates) => void
   onClose: () => void
+}
+
+function makePickedCoordinates(lat: number, lng: number, labelPrefix = 'Map pin'): Coordinates {
+  const fixedLat = Number(lat.toFixed(5))
+  const fixedLng = Number(lng.toFixed(5))
+  return {
+    lat: fixedLat,
+    lng: fixedLng,
+    label: `${labelPrefix} (${fixedLat.toFixed(3)}, ${fixedLng.toFixed(3)})`,
+    source: 'map_pick',
+  }
 }
 
 export function OriginMapPickerModal({
   initialOrigin,
-  onConfirm,
+  onSelectOrigin,
   onClose,
 }: OriginMapPickerModalProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const markerRef = useRef<Marker | null>(null)
+  const loadedRef = useRef(false)
+  const selectOriginRef = useRef(onSelectOrigin)
+  useEffect(() => {
+    selectOriginRef.current = onSelectOrigin
+  }, [onSelectOrigin])
+
   const [picked, setPicked] = useState<{ lat: number; lng: number }>({
     lat: initialOrigin.lat,
     lng: initialOrigin.lng,
   })
-  const [webglError] = useState(() => !isWebGLAvailable())
-  const [tileWarning, setTileWarning] = useState(false)
+  const [mapFailed, setMapFailed] = useState(() => !isWebGLAvailable())
+  const [gpsStatus, setGpsStatus] = useState('')
 
   useEffect(() => {
-    if (webglError) return
+    if (mapFailed) return
     const container = containerRef.current
     if (!container) return
 
-    const map = new MapLibreMap(
-      getMapOptions(container, [initialOrigin.lng, initialOrigin.lat], 14),
-    )
+    const startCenter: [number, number] =
+      Number.isFinite(initialOrigin.lng) && Number.isFinite(initialOrigin.lat)
+        ? [initialOrigin.lng, initialOrigin.lat]
+        : MAP_CONFIG.defaultCenter
+
+    const map = new MapLibreMap(getMapOptions(container, startCenter, 14))
     mapRef.current = map
     map.addControl(new NavigationControl({ showCompass: false }), 'top-right')
 
     const marker = new Marker({ color: '#0D5C55', draggable: true })
-      .setLngLat([initialOrigin.lng, initialOrigin.lat])
+      .setLngLat(startCenter)
       .addTo(map)
     markerRef.current = marker
 
+    const updatePoint = (lat: number, lng: number) => {
+      const next = makePickedCoordinates(lat, lng)
+      setPicked({ lat: next.lat, lng: next.lng })
+      selectOriginRef.current(next)
+    }
+
     marker.on('dragend', () => {
       const pos = marker.getLngLat()
-      setPicked({ lat: Number(pos.lat.toFixed(5)), lng: Number(pos.lng.toFixed(5)) })
+      updatePoint(pos.lat, pos.lng)
     })
 
     map.on('click', (event: MapMouseEvent) => {
       const { lat, lng } = event.lngLat
       marker.setLngLat([lng, lat])
-      setPicked({ lat: Number(lat.toFixed(5)), lng: Number(lng.toFixed(5)) })
+      updatePoint(lat, lng)
+    })
+
+    map.on('load', () => {
+      loadedRef.current = true
     })
 
     map.on('error', () => {
-      setTileWarning(true)
+      if (!loadedRef.current) {
+        setMapFailed(true)
+      }
     })
 
     return () => {
       marker.remove()
       map.remove()
+      mapRef.current = null
+      markerRef.current = null
     }
-  }, [initialOrigin.lat, initialOrigin.lng, webglError])
+  }, [initialOrigin.lat, initialOrigin.lng, mapFailed])
+
+  const handleMyLocation = () => {
+    if (!('geolocation' in navigator)) {
+      setGpsStatus('GPS is unavailable on this browser.')
+      return
+    }
+    setGpsStatus('Locating...')
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(5))
+        const lng = Number(pos.coords.longitude.toFixed(5))
+        setGpsStatus('')
+        setPicked({ lat, lng })
+        markerRef.current?.setLngLat([lng, lat])
+        mapRef.current?.easeTo({ center: [lng, lat], zoom: 15 })
+        selectOriginRef.current({
+          lat,
+          lng,
+          label: 'Your current location',
+          source: 'gps',
+        })
+      },
+      () => {
+        setGpsStatus('Location access blocked. Tap anywhere on the map instead.')
+      },
+      { enableHighAccuracy: false, timeout: 7000 },
+    )
+  }
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={en.mapPicker.title}>
@@ -81,20 +147,26 @@ export function OriginMapPickerModal({
 
         <p className="helper-note">{en.mapPicker.hint}</p>
 
-        {webglError ? (
-          <p className="error-text">{en.results.mapLoadError}</p>
+        {mapFailed ? (
+          <p className="error-text">
+            Map could not load right now. Use a quick Ponda spot or GPS on the search screen.
+          </p>
         ) : (
           <div className="map-shell" style={{ height: '48dvh', minHeight: 280 }}>
             <div ref={containerRef} className="map-canvas" />
+            <button
+              type="button"
+              className="map-locate-btn"
+              onClick={handleMyLocation}
+              aria-label={en.mapPicker.myLocation}
+              title={en.mapPicker.myLocation}
+            >
+              <LocateFixed size={18} aria-hidden="true" />
+            </button>
           </div>
         )}
 
-        {tileWarning && !webglError && (
-          <p className="helper-note" style={{ color: '#854D0E', fontWeight: 700 }}>
-            Map background tiles are slow — you can still drag or tap the pin.
-          </p>
-        )}
-
+        {gpsStatus && <p className="helper-note">{gpsStatus}</p>}
         {!hasOlaMapsKey() && <p className="helper-note">{en.results.mapFallbackNote}</p>}
 
         <div className="helper-note" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -104,26 +176,14 @@ export function OriginMapPickerModal({
           </span>
         </div>
 
-        <div className="loc-actions">
-          <button type="button" className="secondary-btn" onClick={onClose}>
-            {en.mapPicker.cancel}
-          </button>
-          <button
-            type="button"
-            className="primary-btn"
-            style={{ minHeight: 48, fontSize: '1rem' }}
-            onClick={() =>
-              onConfirm({
-                lat: picked.lat,
-                lng: picked.lng,
-                label: `Map pin (${picked.lat.toFixed(3)}, ${picked.lng.toFixed(3)})`,
-                source: 'map_pick',
-              })
-            }
-          >
-            {en.mapPicker.confirm}
-          </button>
-        </div>
+        <button
+          type="button"
+          className="primary-btn"
+          style={{ minHeight: 48, fontSize: '1rem' }}
+          onClick={onClose}
+        >
+          {en.mapPicker.confirm}
+        </button>
       </div>
     </div>
   )

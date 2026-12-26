@@ -2,21 +2,18 @@ import { Link } from 'react-router-dom'
 import { Clock, MapPin, Navigation, Utensils } from 'lucide-react'
 import { en } from '../i18n/en'
 import { formatRupeeRange } from '../lib/cost'
-import type { PlaceEstimate, TravelMode } from '../types/domain'
+import { buildGoogleMapsDirectionsUrl } from '../lib/directions'
+import type { Coordinates, PlaceEstimate, TravelMode } from '../types/domain'
 import { StatusBadge } from './StatusBadge'
 
 interface PlaceCardProps {
   estimate: PlaceEstimate
+  origin: Coordinates
   travelMode: TravelMode
   searchQueryString: string
 }
 
-function buildDirectionsUrl(lat: number, lng: number, mode: TravelMode): string {
-  const gmapsMode = mode === 'walk' ? 'walking' : 'driving'
-  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=${gmapsMode}`
-}
-
-export function PlaceCard({ estimate, travelMode, searchQueryString }: PlaceCardProps) {
+export function PlaceCard({ estimate, origin, travelMode, searchQueryString }: PlaceCardProps) {
   const { place, breakdown, status, isOpenNow } = estimate
 
   return (
@@ -85,7 +82,7 @@ export function PlaceCard({ estimate, travelMode, searchQueryString }: PlaceCard
         </Link>
         <a
           className="link-btn-secondary"
-          href={buildDirectionsUrl(place.lat, place.lng, travelMode)}
+          href={buildGoogleMapsDirectionsUrl(origin, place.lat, place.lng, travelMode)}
           target="_blank"
           rel="noopener noreferrer"
         >

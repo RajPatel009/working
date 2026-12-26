@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { AlertCircle, List, Map as MapIcon, SlidersHorizontal } from 'lucide-react'
 import { PlaceCard } from '../components/PlaceCard'
@@ -29,12 +29,17 @@ export function ResultsPage() {
   const { places, travelRates, loading: isLoading, error: dataError, refreshData } = useDataStore()
 
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list')
+  const [mapErrorMsg, setMapErrorMsg] = useState<string | null>(null)
   const [selectedType, setSelectedType] = useState<PlaceType | 'all'>('all')
   const [vegOnlyFilter, setVegOnlyFilter] = useState(search.diet === 'veg')
   const [openNowFilter, setOpenNowFilter] = useState(false)
 
   const loadError = Boolean(dataError)
   const searchQueryString = useMemo(() => serializeSearchParams(search), [search])
+
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [searchQueryString])
 
   const allEstimates = useMemo(() => {
     return places
@@ -109,7 +114,10 @@ export function ResultsPage() {
                 role="tab"
                 aria-selected={viewMode === 'map'}
                 className={`chip-btn ${viewMode === 'map' ? 'active' : ''}`}
-                onClick={() => setViewMode('map')}
+                onClick={() => {
+                  setMapErrorMsg(null)
+                  setViewMode('map')
+                }}
               >
                 <MapIcon size={18} aria-hidden="true" />
                 <span>{en.results.mapTab}</span>
@@ -161,6 +169,12 @@ export function ResultsPage() {
       </section>
 
       <main className="page-pad container stack-md">
+        {mapErrorMsg && (
+          <div className="error-text" role="status">
+            {mapErrorMsg}
+          </div>
+        )}
+
         {isLoading ? (
           <div className="state-box" role="status">
             <strong>{en.results.loadingTitle}</strong>
@@ -226,6 +240,10 @@ export function ResultsPage() {
                   origin={search.origin}
                   travelMode={search.travelMode}
                   searchQueryString={searchQueryString}
+                  onMapLoadFailed={(reason) => {
+                    setMapErrorMsg(reason)
+                    setViewMode('list')
+                  }}
                 />
               </Suspense>
             ) : (
@@ -234,6 +252,7 @@ export function ResultsPage() {
                   <PlaceCard
                     key={estimate.place.id}
                     estimate={estimate}
+                    origin={search.origin}
                     travelMode={search.travelMode}
                     searchQueryString={searchQueryString}
                   />
